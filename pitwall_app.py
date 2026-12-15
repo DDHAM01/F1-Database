@@ -5,6 +5,7 @@ CSE 111 Fall 2026. Team: Devin Dhami, Shaaz Saleem
 
 Run:    python3 pitwall_app.py            (uses Checkpoint3-dbase.sqlite3)
         python3 pitwall_app.py --reset    (start again from the Checkpoint 2 data)
+        python3 pitwall_app.py --plain    (no colours, if the terminal shows odd symbols)
 
 This module only handles the menu, input checking and printing. All database
 work is in pitwall_db.py. Needs Python 3.8+ and nothing else.
@@ -12,6 +13,7 @@ work is in pitwall_db.py. Needs Python 3.8+ and nothing else.
 
 import argparse
 import datetime
+import os
 import shutil
 import sqlite3
 import sys
@@ -23,6 +25,64 @@ HERE = Path(__file__).resolve().parent
 SOURCE_DB = HERE / "Checkpoint2-dbase.sqlite3"   # never modified
 DEFAULT_DB = HERE / "Checkpoint3-dbase.sqlite3"  # working copy
 SQL_SCRIPT = HERE / "Checkpoint3-script.sql"
+
+
+# ---------------------------------------------------------------- style
+
+# Colours use ANSI codes, which Windows Terminal, VS Code and macOS or Linux
+# terminals understand. Run with --plain to turn colours and box lines off.
+CODES = {"red": "31", "green": "32", "yellow": "33", "cyan": "36",
+         "bold": "1", "dim": "2"}
+STATUS_COLORS = {"COMPLETED": "green", "SCHEDULED": "cyan",
+                 "CANCELLED": "red", "FINISHED": "green", "DNF": "yellow",
+                 "DSQ": "red", "DNS": "yellow"}
+STYLE = {"color": False, "fancy": False}
+
+
+def configure_style(plain):
+    """Decide whether to use colours and line drawing characters."""
+    use_color = (not plain and sys.stdout.isatty()
+                 and "NO_COLOR" not in os.environ)
+    if use_color and os.name == "nt":
+        os.system("")  # switches on ANSI colours in the Windows console
+    try:
+        "\u2500\u2588\u2580\u2584".encode(sys.stdout.encoding or "ascii")
+        fancy = not plain
+    except (UnicodeEncodeError, LookupError):
+        fancy = False
+    STYLE.update(color=use_color, fancy=fancy)
+
+
+def paint(text, *styles):
+    """Wrap ``text`` in colour codes when colours are switched on."""
+    if not STYLE["color"] or not styles:
+        return text
+    return f"\033[{';'.join(CODES[name] for name in styles)}m{text}\033[0m"
+
+
+def rule(width):
+    """A horizontal line of ``width`` characters."""
+    return ("\u2500" if STYLE["fancy"] else "-") * width
+
+
+def good(text):
+    """Print a success message in green."""
+    print(paint("  " + text, "green"))
+
+
+def warn(text, indent="  "):
+    """Print a refusal or problem in yellow."""
+    print(paint(indent + text, "yellow"))
+
+
+def banner():
+    """Print the title once when the program starts."""
+    flag = "\u2580\u2584" if STYLE["fancy"] else "#."
+    print()
+    print("  " + paint(flag * 20, "dim"))
+    print("  " + paint("PIT", "bold", "red") + paint("WALL", "bold")
+          + paint("   Formula One championship manager", "dim"))
+    print("  " + paint(flag * 20, "dim"))
 
 
 class Cancelled(Exception):
@@ -49,11 +109,11 @@ def ask_int(prompt, default=None, minimum=0):
         try:
             value = int(text)
         except ValueError:
-            print("    Please type a whole number.")
+            warn("Please type a whole number.", '    ')
             continue
         if minimum <= value < 10**12:
             return value
-        print(f"    Please type a number of at least {minimum}.")
+        warn(f"Please type a number of at least {minimum}.", "    ")
 
 
 def ask_date(prompt):
@@ -63,7 +123,7 @@ def ask_date(prompt):
         try:
             return datetime.datetime.strptime(text, "%Y-%m-%d").date().isoformat()
         except ValueError:
-            print("    That is not a valid date.")
+            warn("That is not a valid date.", '    ')
 
 
 def confirm(prompt):
@@ -78,7 +138,7 @@ def ask_choice(prompt, rows, key):
         value = ask_int(prompt)
         if value in by_key:
             return by_key[value]
-        print("    That value is not in the list above.")
+        warn("That value is not in the list above.", '    ')
 
 
 # ---------------------------------------------------------------- output
@@ -97,7 +157,7 @@ def cell(value, header):
 def show(rows, columns):
     """Print rows as a table. ``columns`` is a list of (key, header)."""
     if not rows:
-        print("\n  (nothing to show)")
+        print(paint("\n  (nothing to show)", "dim"))
         return
     table = [[cell(row[key], header) for key, header in columns]
              for row in rows]
@@ -105,15 +165,23 @@ def show(rows, columns):
     widths = [max(len(line[i]) for line in table + [headers])
               for i in range(len(headers))]
 
-    def line(values):
-        """Pad one row of values to the column widths."""
-        return "  " + "  ".join(v.ljust(w) for v, w in zip(values, widths))
+    def line(values, style=False):
+        """Pad one row to the column widths, then colour known statuses."""
+        parts = []
+        for value, width in zip(values, widths):
+            padded = value.ljust(width)
+            if style and value in STATUS_COLORS:
+                padded = paint(padded, STATUS_COLORS[value])
+            parts.append(padded)
+        return "  " + "  ".join(parts)
 
     print()
-    print(line(headers))
-    print(line(["-" * w for w in widths]))
+    print(paint(line(headers), "bold"))
+    print(paint(line([rule(w) for w in widths]), "dim"))
     for values in table:
-        print(line(values))
+        print(line(values, style=True))
+    count = len(table)
+    print(paint(f"  {count} row{'s' if count != 1 else ''}", "dim"))
 
 
 # ---------------------------------------------------------------- pickers
@@ -122,14 +190,14 @@ def pick_season(db):
     """Ask for an existing season and return its year."""
     seasons = db.seasons()
     years = [row["season_year"] for row in seasons]
-    print(f"  Seasons: {', '.join(map(str, years))}")
+    print(paint("  Seasons: ", "dim") + ", ".join(map(str, years)))
     # Offer the latest season that actually has results.
     raced = [row["season_year"] for row in seasons if row["has_results"]]
     while True:
         year = ask_int("Season", default=(raced or years)[-1])
         if year in years:
             return year
-        print("    No such season.")
+        warn("No such season.", '    ')
 
 
 def pick_race(db):
@@ -155,7 +223,7 @@ def pick_driver(db, label="Driver"):
             show(matches, [("driver_id", "ID"), ("driver_name", "Driver"),
                            ("nationality", "Nationality")])
             return ask_choice("Driver ID", matches, "driver_id")
-        print("    No driver matches that.")
+        warn("No driver matches that.", '    ')
 
 
 # ---------------------------------------------------------------- reports
@@ -189,7 +257,8 @@ def print_classification(db, race_id):
 def race_classification(db):
     """Option 3: choose a race and show its results."""
     race = pick_race(db)
-    print(f"\n  {race['season_year']} {race['race_name']} ({race['status']})")
+    print("\n  " + paint(f"{race['season_year']} {race['race_name']}", "bold")
+          + " (" + paint(race["status"], STATUS_COLORS.get(race["status"], "dim")) + ")")
     print_classification(db, race["race_id"])
 
 
@@ -201,7 +270,8 @@ def head_to_head(db):
         raise RuleViolation("Choose two different drivers.")
     season = ask_int("Season (0 for all)", default=0)
     a, b = first["driver_name"], second["driver_name"]
-    print(f"\n  {a} against {b}, races both entered")
+    print("\n  " + paint(f"{a} against {b}", "bold")
+          + paint(", races both entered", "dim"))
     show(db.head_to_head(first["driver_id"], second["driver_id"],
                          season or None),
          [("season_year", "Season"), ("races", "Races"),
@@ -259,7 +329,7 @@ def schedule_race(db):
     if confirm(f"Add {name}, round {round_number} of {season}?"):
         db.schedule_race(season, circuit["circuit_id"], name, round_number,
                          date, laps)
-        print("  Race scheduled.")
+        good("Race scheduled.")
 
 
 def sign_driver(db):
@@ -269,7 +339,7 @@ def sign_driver(db):
     current = [row for row in db.season_lineup(season)
                if row["driver_name"] == driver["driver_name"]]
     for row in current:
-        print(f"    Note: already contracted to {row['team_name']} in {season}.")
+        warn(f"Note: already contracted to {row['team_name']} in {season}.", "    ")
     teams = db.teams()
     show(teams, [("team_id", "ID"), ("team_name", "Team"),
                  ("is_active", "Active")])
@@ -278,7 +348,7 @@ def sign_driver(db):
     if confirm(f"Sign {driver['driver_name']} to {team['team_name']} "
                f"for {season}?"):
         db.sign_driver(driver["driver_id"], team["team_id"], season, salary)
-        print("  Contract added.")
+        good("Contract added.")
 
 
 def driver_codes(entries):
@@ -304,9 +374,9 @@ def read_order(prompt, codes, taken, required):
         repeated = sorted({w for w in words
                            if words.count(w) > 1 or codes.get(w) in taken})
         if unknown:
-            print(f"    Not in the entry list: {', '.join(unknown)}")
+            warn(f"Not in the entry list: {', '.join(unknown)}", "    ")
         elif repeated:
-            print(f"    Listed twice: {', '.join(repeated)}")
+            warn(f"Listed twice: {', '.join(repeated)}", "    ")
         else:
             return [codes[w] for w in words]
 
@@ -343,7 +413,7 @@ def enter_results(db):
     if confirm("Save these results?"):
         count = db.enter_results(race["race_id"], finishers, retired,
                                  fastest, grid)
-        print(f"  Saved {count} results. The race is now COMPLETED.")
+        good(f"Saved {count} results. The race is now COMPLETED.")
         print_classification(db, race["race_id"])
 
 
@@ -356,7 +426,7 @@ def disqualify_driver(db):
     driver = pick_driver(db, "Driver to disqualify")
     if confirm(f"Disqualify {driver['driver_name']} and re-rank?"):
         moved = db.disqualify(race["race_id"], driver["driver_id"])
-        print(f"  Done. {moved} drivers moved up a place.")
+        good(f"Done. {moved} drivers moved up a place.")
         print_classification(db, race["race_id"])
 
 
@@ -368,13 +438,13 @@ def change_race(db):
     if action == 1:
         date = ask_date("New date")
         db.reschedule_race(race["race_id"], date)
-        print(f"  {race['race_name']} moved to {date}.")
+        good(f"{race['race_name']} moved to {date}.")
     elif action == 2:
         if confirm(f"Cancel {race['race_name']}?"):
             db.cancel_race(race["race_id"])
-            print("  Race cancelled.")
+            good("Race cancelled.")
     else:
-        print("  Unknown action.")
+        warn("Unknown action.")
 
 
 def delete_race(db):
@@ -382,7 +452,7 @@ def delete_race(db):
     race = pick_race(db)
     if confirm(f"Permanently delete {race['season_year']} {race['race_name']}?"):
         db.delete_race(race["race_id"])
-        print("  Race deleted.")
+        good("Race deleted.")
 
 
 def release_contract(db):
@@ -396,7 +466,7 @@ def release_contract(db):
     row = ask_choice("Contract number", rows, "contract_id")
     if confirm(f"Release {row['driver_name']} from {row['team_name']}?"):
         db.release_contract(row["contract_id"])
-        print("  Contract released.")
+        good("Contract released.")
 
 
 def audit_log(db):
@@ -425,10 +495,10 @@ def ask_optional(prompt, convert=str, current=None):
         try:
             value = convert(text)
         except ValueError:
-            print("    That is not a valid value.")
+            warn("That is not a valid value.", '    ')
             continue
         if isinstance(value, (int, float)) and not 0 < value < 10**6:
-            print("    Please type a positive number.")
+            warn("Please type a positive number.", '    ')
             continue
         return value
 
@@ -461,13 +531,13 @@ def manage_drivers(db):
         born = ask_optional("Date of birth (YYYY-MM-DD)", iso_date)
         number = ask_optional("Car number", int)
         db.add_driver(first, last, nationality, born, number)
-        print(f"  Added {first} {last}.")
+        good(f"Added {first} {last}.")
         return
     row = db.driver(pick_driver(db)["driver_id"])
     print("  Enter keeps a value, '-' clears it.")
     number = ask_optional("Car number", int, row["driver_number"])
     db.update_driver(row["driver_id"], number, ask_active(row["is_active"]))
-    print("  Driver updated.")
+    good("Driver updated.")
 
 
 def remove_driver(db):
@@ -476,7 +546,7 @@ def remove_driver(db):
     contracts = db.check_removable(row["driver_id"])
     if confirm(f"Remove {row['driver_name']} and {contracts} contract(s)?"):
         db.remove_driver(row["driver_id"])
-        print("  Driver removed.")
+        good("Driver removed.")
 
 
 def manage_teams(db):
@@ -487,7 +557,7 @@ def manage_teams(db):
         power_unit = ask_optional("Power unit")
         founded = ask_optional("Founded (year)", int)
         db.add_team(name, country, principal, power_unit, founded)
-        print(f"  Added {name}.")
+        good(f"Added {name}.")
         return
     teams = db.teams()
     show(teams, [("team_id", "ID"), ("team_name", "Team"),
@@ -498,7 +568,7 @@ def manage_teams(db):
     power_unit = ask_optional("Power unit", str, row["power_unit"])
     db.update_team(row["team_id"], principal, power_unit,
                    ask_active(row["is_active"]))
-    print("  Team updated.")
+    good("Team updated.")
 
 
 def manage_circuits(db):
@@ -509,7 +579,7 @@ def manage_circuits(db):
         length = ask_optional("Length in km", float)
         turns = ask_optional("Number of turns", int)
         db.add_circuit(name, country, city, length, turns)
-        print(f"  Added {name}.")
+        good(f"Added {name}.")
         return
     circuits = db.circuits()
     show(circuits, [("circuit_id", "ID"), ("circuit_name", "Circuit"),
@@ -522,7 +592,7 @@ def manage_circuits(db):
     record = ask_optional("Lap record in seconds", float,
                           row["lap_record_seconds"])
     db.update_circuit(row["circuit_id"], length, turns, record)
-    print("  Circuit updated.")
+    good("Circuit updated.")
 
 
 def add_season(db):
@@ -532,7 +602,7 @@ def add_season(db):
     end = ask_date("End date")
     rounds = ask_int("Number of rounds", minimum=1)
     db.add_season(year, start, end, rounds)
-    print(f"  Season {year} added.")
+    good(f"Season {year} added.")
 
 
 # ---------------------------------------------------------------- menu
@@ -589,14 +659,15 @@ def explain(error):
 
 def print_menu():
     """Print the numbered menu, grouped by section."""
-    print("\n==================== PitWall ====================")
+    print()
     number = 1
     for section, items in MENU:
-        print(f" {section}")
+        print("  " + paint(section.upper(), "bold", "red"))
         for label, _ in items:
-            print(f"  {number:>2}. {label}")
+            print("   " + paint(f"{number:>2}", "bold") + "  " + label)
             number += 1
-    print("   0. Quit")
+        print()
+    print("   " + paint(" 0", "bold") + "  " + paint("Quit", "dim"))
 
 
 def run_menu(db):
@@ -604,23 +675,26 @@ def run_menu(db):
     while True:
         print_menu()
         try:
-            choice = input("Choose: ").strip()
+            choice = input(paint("  Choose", "bold", "red") + " > ").strip()
             if choice == "0":
                 return
             if not (choice.isdecimal() and 1 <= int(choice) <= len(ACTIONS)):
-                print(f"  Type a number from 0 to {len(ACTIONS)}.")
+                warn(f"Type a number from 0 to {len(ACTIONS)}.")
                 continue
             label, action = ACTIONS[int(choice) - 1]
-            print(f"\n--- {label} (press Enter on an empty prompt to go back)")
+            print("\n  " + paint(label, "bold", "red") + "  "
+                  + paint("(press Enter on an empty prompt to go back)", "dim"))
+            print("  " + paint(rule(len(label)), "red"))
             action(db)
         except Cancelled:
-            print("  Back to the menu.")
+            print(paint("  Back to the menu.", "dim"))
         except RuleViolation as error:
-            print(f"  Not done: {error}")
+            warn(f"Not done: {error}")
         except sqlite3.IntegrityError as error:
-            print(f"  The database refused the change: {explain(error)}")
+            print(paint("  The database refused the change: ", "bold", "red")
+                  + explain(error))
         except sqlite3.OperationalError as error:
-            print(f"  Database error: {error}")
+            print(paint(f"  Database error: {error}", "red"))
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -635,7 +709,7 @@ def open_database(path, reset):
         if not SOURCE_DB.exists():
             sys.exit(f"Put {SOURCE_DB.name} in {HERE} and run again.")
         shutil.copyfile(SOURCE_DB, path)
-        print(f"Created {path.name} from {SOURCE_DB.name}.")
+        print(paint(f"  Created {path.name} from {SOURCE_DB.name}.", "dim"))
     db = PitWallDB(path)
     db.run_script(SQL_SCRIPT)
     return db
@@ -645,15 +719,19 @@ def main():
     """Read the command line, open the database and start the menu."""
     parser = argparse.ArgumentParser(description="PitWall menu application")
     parser.add_argument("--db", default=DEFAULT_DB, help="database file to use")
+    parser.add_argument("--plain", action="store_true",
+                        help="no colours or line drawing")
     parser.add_argument("--reset", action="store_true",
                         help="recopy the Checkpoint 2 data before starting")
     args = parser.parse_args()
+    configure_style(args.plain)
+    banner()
     db = open_database(args.db, args.reset)
     try:
         run_menu(db)
     finally:
         db.close()
-    print("Goodbye.")
+    print(paint("\n  Goodbye.", "dim"))
 
 
 if __name__ == "__main__":
