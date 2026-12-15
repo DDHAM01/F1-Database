@@ -22,15 +22,12 @@ from pathlib import Path
 from pitwall_db import PitWallDB, RuleViolation
 
 HERE = Path(__file__).resolve().parent
-SOURCE_DB = HERE / "Checkpoint2-dbase.sqlite3"   # never modified
-DEFAULT_DB = HERE / "Checkpoint3-dbase.sqlite3"  # working copy
+SOURCE_DB = HERE / "Checkpoint2-dbase.sqlite3"   
+DEFAULT_DB = HERE / "Checkpoint3-dbase.sqlite3"  
 SQL_SCRIPT = HERE / "Checkpoint3-script.sql"
 
 
-# ---------------------------------------------------------------- style
 
-# Colours use ANSI codes, which Windows Terminal, VS Code and macOS or Linux
-# terminals understand. Run with --plain to turn colours and box lines off.
 CODES = {"red": "31", "green": "32", "yellow": "33", "cyan": "36",
          "bold": "1", "dim": "2"}
 STATUS_COLORS = {"COMPLETED": "green", "SCHEDULED": "cyan",
@@ -44,7 +41,7 @@ def configure_style(plain):
     use_color = (not plain and sys.stdout.isatty()
                  and "NO_COLOR" not in os.environ)
     if use_color and os.name == "nt":
-        os.system("")  # switches on ANSI colours in the Windows console
+        os.system("")  
     try:
         "\u2500\u2588\u2580\u2584".encode(sys.stdout.encoding or "ascii")
         fancy = not plain
@@ -384,7 +381,7 @@ def read_order(prompt, codes, taken, required):
 def enter_results(db):
     """Option 10: type a finishing order and save it."""
     race = pick_race(db)
-    db.check_open_for_results(race["race_id"])  # fail before any typing
+    db.check_open_for_results(race["race_id"])  
     entries = db.entry_list(race["race_id"])
     codes = driver_codes(entries)
     code_of = {driver: code for code, driver in codes.items()}
@@ -731,8 +728,6 @@ def main():
         run_menu(db)
     finally:
         db.close()
-    print(paint("\n  Goodbye.", "dim"))
-
-
+    print(paint("\n  We are done.", "dim"))
 if __name__ == "__main__":
     main()
